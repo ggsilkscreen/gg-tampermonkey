@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GG Silkscreen - Customer Link Auto-Send (Print Traveler)
 // @namespace    ggsilkscreen
-// @version      1.6.1
-// @description  Grabs the customer-view link from the order page, sends it to the orders-import API when "Print Shop Traveler" is clicked, and shows an on-page "Link Sent" indicator that can be clicked to close.
+// @version      1.7.0
+// @description  Grabs the customer-view link from the order page, sends it to the orders-import API when "Print Shop Traveler" is clicked, and shows an on-page "Link Sent" indicator that closes on its own after 8 seconds (or click to close).
 // @match        https://app.teesom.com/saiw/orderentry.asp*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
@@ -69,6 +69,7 @@
     el.addEventListener('click', function (e) {
       e.preventDefault();
       e.stopPropagation();
+      clearTimeout(el._ggHideTimer);
       el.style.setProperty('display', 'none', 'important');
     }, true);
 
@@ -83,6 +84,14 @@
     el.style.setProperty('background', colors[status] || '#333', 'important');
     el.style.setProperty('display', 'flex', 'important'); // re-show if previously closed
     el.querySelector('.gg-indicator-label').textContent = labels[status] + (detail ? ' ' + detail : '');
+
+    // "Link Sent" closes itself after 8 seconds; errors stay up until clicked.
+    clearTimeout(el._ggHideTimer);
+    if (status === 'success') {
+      el._ggHideTimer = setTimeout(function () {
+        el.style.setProperty('display', 'none', 'important');
+      }, 8000);
+    }
   }
 
   // ---- Loaded indicator (green asterisk on the menu item) ----
