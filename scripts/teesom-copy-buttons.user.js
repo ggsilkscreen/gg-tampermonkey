@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Teesom Copy Buttons (Design Number + Email) V9.23
 // @namespace    https://app.teesom.com/
-// @version      1.5
-// @description  Copy icons for design numbers and emails, plus order-page helpers: customer balance next to the customer name, $0 garment cost alert, due date check before Convert to Invoice, Duplicate switches the new order to your name, traveler Ordered checkmarks + catalog tags + vendor/Vendor Ref line, the G&G box label that prints turned on 4x6, automatic stock check on quotes (green check / red X by each quantity), and drag-to-reorder lines with a 6-dot handle that saves instantly.
+// @version      1.6
+// @description  Copy icons for design numbers and emails, plus order-page helpers: customer balance next to the customer name, $0 garment cost alert, due date check before Convert to Invoice, Duplicate switches the new order to your name, traveler Ordered checkmarks + catalog tags + vendor/Vendor Ref line, the G&G box label that prints turned on 4x6, automatic stock check on quotes (green check / red X by each quantity), drag-to-reorder lines with a 6-dot handle that saves instantly, and art window Upload Zoomed / Upload Placement boxes (first two uploads auto-pinned Zoomed then Placement, one-click swap button).
 // @author       Ross
 // @match        https://app.teesom.com/*
 // @match        https://v.teesom.com/PrintSimpleBoxLabel/*
@@ -1055,4 +1055,419 @@
         pending = setTimeout(() => { pending = null; try { addHandles(); } catch (e) { console.warn(LOG, e); } }, 80);
     }).observe(document.body, { childList: true, subtree: true });
     addHandles();
+})();
+
+// ---- Art window: Zoomed / Placement upload boxes, auto-label first two images, swap button ----
+(function () {
+    'use strict';
+    if (location.hostname !== 'app.teesom.com') return;
+    const PAGE = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+
+    const FILE_INPUT = '#art_v2_file_input';
+    const DROPZONE_CARD = '#art_v2_panel .art-v2-img-dropzone';   // only exists when you can edit the art
+    const CARD_SEL = '.jcw-slideout-image-card[data-file-id]:not(.art-v2-upload-preview)';
+    const WRAP_CLASS = 'gg-pin-boxes';
+
+    const SLOTS = {
+        image1: { label: 'Zoomed', icon: 'zoom_in', badge: 'pinned-zoomed', color: '#3b82f6', bg: 'rgba(59,130,246,0.06)' },
+        image2: { label: 'Placement', icon: 'place', badge: 'pinned-placement', color: '#22c55e', bg: 'rgba(34,197,94,0.06)' },
+    };
+    const ORDER = ['image1', 'image2'];
+
+    // What each box is doing right now (survives Teesom re-drawing the tab).
+    const busy = {};          // slot -> status text while uploading
+    const queue = [];         // uploads wait their turn so two drops can't mix up
+    let running = false;
+
+    // ---- helpers ------------------------------------------------------------
+
+    function toast(msg, isError) {
+        const fn = isError ? PAGE.snack_err : PAGE.snack_info;
+        if (typeof fn === 'function') { fn(msg); return; }
+        const el = document.createElement('div');
+        el.textContent = msg;
+        el.style.cssText = 'position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:999999;' +
+            'padding:10px 16px;border-radius:6px;color:#fff;font:14px sans-serif;background:' + (isError ? '#c0392b' : '#333');
+        document.body.appendChild(el);
+        setTimeout(() => el.remove(), 3500);
+    }
+
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    function cardIds() {
+        return new Set(Array.from(document.querySelectorAll('#art_v2_image_grid ' + CARD_SEL))
+            .map(c => c.getAttribute('data-file-id')));
+    }
+
+    function pinnedName(slot) {
+        const badge = document.querySelector('#art_v2_image_grid .img-status.' + SLOTS[slot].badge);
+        const card = badge && badge.closest('.jcw-slideout-image-card');
+        const fn = card && card.querySelector('.filename');
+        return fn ? fn.textContent.trim() : '';
+    }
+
+    function pinnedId(slot) {
+        const badge = document.querySelector('#art_v2_image_grid .img-status.' + SLOTS[slot].badge);
+        const card = badge && badge.closest('.jcw-slideout-image-card');
+        return card ? card.getAttribute('data-file-id') : null;
+    }
+
+    function panelTitle() {
+        const p = document.querySelector('#art_v2_panel');
+        return p ? (p.innerText || '').split('\n')[0] : '';
+    }
+
+    // ---- upload + pin -------------------------------------------------------
+
+    function enqueue(slot, file) {
+        if (!file) return;
+        if (!/^image\//.test(file.type || '')) {
+            toast('Upload ' + SLOTS[slot].label + ': that file is not an image.', true);
+            return;
+        }
+        busy[slot] = 'Waiting...';
+        queue.push({ slot, file });
+        render();
+        runQueue();
+    }
+
+    async function runQueue() {
+        if (running) return;
+        running = true;
+        while (queue.length) {
+            const job = queue.shift();
+            if (job.swap) {
+                try { await swapPins(); } catch (err) { toast('Swap: ' + (err && err.message || err), true); }
+                swapping = false;
+                render();
+                continue;
+            }
+            if (job.auto) {
+                try { await autoFill(); } catch (err) { toast('Auto-label: ' + (err && err.message || err), true); }
+                continue;
+            }
+            try {
+                await uploadAndPin(job.slot, job.file);
+            } catch (err) {
+                toast('Upload ' + SLOTS[job.slot].label + ': ' + (err && err.message || err), true);
+            }
+            delete busy[job.slot];
+            render();
+        }
+        // Box uploads pin themselves - don't let them count as a normal upload.
+        known = { title: panelTitle(), ids: cardIds() };
+        sawPreview = false;
+        running = false;
+    }
+
+    // ---- swap Zoomed <-> Placement ------------------------------------------
+
+    let swapping = false;
+
+    function requestSwap() {
+        if (swapping) return;
+        const z = pinnedId('image1'), p = pinnedId('image2');
+        if (!z || !p || z === p) return;
+        swapping = true;
+        render();
+        queue.push({ swap: true });
+        runQueue();
+    }
+
+    async function swapPins() {
+        const z = pinnedId('image1'), p = pinnedId('image2');
+        if (!z || !p || z === p) return;
+        await pin(p, 'image1');
+        await waitFor(() => pinnedId('image1') === p, 8000);
+        await sleep(300);
+        await pin(z, 'image2');
+        await waitFor(() => pinnedId('image2') === z, 8000);
+    }
+
+    // ---- auto-label after a normal upload / paste ---------------------------
+    // After any regular upload (Upload Images, drop on the card, Paste Image / Ctrl+V),
+    // fill an EMPTY Zoomed slot with the first unpinned image, then an EMPTY Placement
+    // slot with the next one. Slots that already have an image are never touched, so
+    // manual swaps stick. Only runs right after an upload, never just from opening art.
+
+    let known = { title: '', ids: null };   // image ids we've already seen in this art window
+    let sawPreview = false;                 // Teesom showed an upload preview (a real upload happened)
+
+    function hasPin(slot) {
+        return !!document.querySelector('#art_v2_image_grid .img-status.' + SLOTS[slot].badge);
+    }
+
+    function firstUnpinnedId() {
+        const cards = document.querySelectorAll('#art_v2_image_grid ' + CARD_SEL);
+        for (const c of cards) {
+            if (!c.querySelector('.img-status[class*="pinned-"]')) return c.getAttribute('data-file-id');
+        }
+        return null;
+    }
+
+    async function waitFor(fn, ms) {
+        const start = Date.now();
+        while (Date.now() - start < ms) { if (fn()) return true; await sleep(200); }
+        return false;
+    }
+
+    async function autoFill() {
+        for (const slot of ORDER) {
+            if (hasPin(slot)) continue;
+            const id = firstUnpinnedId();
+            if (!id) return;
+            await pin(id, slot);
+            // wait for Teesom to save + redraw before doing the next slot
+            await waitFor(() => hasPin(slot), 8000);
+            await sleep(300);
+        }
+    }
+
+    function watchForUploads() {
+        if (running) return;   // our own box upload is in progress
+        const card = document.querySelector(DROPZONE_CARD);
+        if (!card) return;
+        const title = panelTitle();
+        if (document.querySelector('.art-v2-upload-preview')) { sawPreview = true; return; }
+        const ids = cardIds();
+        if (known.title !== title || !known.ids) {      // new art window opened - just remember what's there
+            known = { title, ids };
+            sawPreview = false;
+            return;
+        }
+        let added = false;
+        for (const id of ids) if (!known.ids.has(id)) { added = true; break; }
+        known.ids = ids;
+        if (added && sawPreview) {
+            sawPreview = false;
+            if (!hasPin('image1') || !hasPin('image2')) {
+                queue.push({ auto: true });
+                runQueue();
+            }
+        }
+    }
+
+    async function uploadAndPin(slot, file) {
+        const input = document.querySelector(FILE_INPUT);
+        if (!input) throw new Error('could not find the Art Images uploader.');
+
+        const title = panelTitle();
+        const before = cardIds();
+
+        busy[slot] = 'Uploading...';
+        render();
+
+        // Hand the file to Teesom's own uploader (same as clicking Upload Images).
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+
+        // Wait for Teesom to finish and draw the new image card.
+        let newId = null;
+        const started = Date.now();
+        while (Date.now() - started < 90000) {
+            await sleep(300);
+            if (panelTitle() !== title) throw new Error('the art window changed before the upload finished - pin it from the ⋮ menu.');
+            if (document.querySelector('.art-v2-upload-preview')) continue;   // still compressing/uploading
+            const now = cardIds();
+            for (const id of now) if (!before.has(id)) { newId = id; break; }
+            if (newId) break;
+        }
+        if (!newId) throw new Error('upload did not show up - check the Images tab and pin it from the ⋮ menu.');
+
+        busy[slot] = 'Pinning...';
+        render();
+        await sleep(300);   // let Teesom finish re-drawing the grid
+        await pin(newId, slot);
+    }
+
+    // Pin through Teesom's own ⋮ menu so it saves exactly like doing it by hand.
+    async function pin(fileId, slot) {
+        for (let attempt = 0; attempt < 10; attempt++) {
+            const btn = document.querySelector('.art-v2-img-menu[data-file-id="' + CSS.escape(fileId) + '"]');
+            if (btn) {
+                btn.click();
+                const item = document.querySelector('.art-v2-context-menu[data-file-id="' + CSS.escape(fileId) +
+                    '"] .art-v2-ctx-item[data-slot="' + slot + '"]');
+                if (item) { item.click(); return; }
+                document.querySelectorAll('.art-v2-context-menu').forEach(m => m.remove());
+            }
+            await sleep(300);
+        }
+        throw new Error('uploaded, but could not pin it - use ⋮ > Pin as ' + SLOTS[slot].label + '.');
+    }
+
+    // ---- the two boxes ------------------------------------------------------
+
+    function injectStyles() {
+        if (document.getElementById('gg-pin-boxes-css')) return;
+        const s = document.createElement('style');
+        s.id = 'gg-pin-boxes-css';
+        s.textContent = `
+            .${WRAP_CLASS}{display:flex;gap:12px;margin:0 0 14px 0}
+            .${WRAP_CLASS} .gg-pin-box{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:14px 16px;
+                border:2px dashed var(--gg-c);background:var(--gg-bg);border-radius:8px;cursor:pointer;
+                transition:background .15s, transform .15s;user-select:none}
+            .${WRAP_CLASS} .gg-pin-box:hover{background:var(--gg-bg2)}
+            .${WRAP_CLASS} .gg-pin-box.gg-over{background:var(--gg-bg2);transform:scale(1.01);border-style:solid}
+            .${WRAP_CLASS} .gg-pin-box.gg-busy{cursor:progress;opacity:.75}
+            .${WRAP_CLASS} .gg-pin-box .material-icons{font-size:26px;color:var(--gg-c)}
+            .${WRAP_CLASS} .gg-pin-txt{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+            .${WRAP_CLASS} .gg-pin-title{font-weight:600;font-size:13px;color:#1f2937}
+            .${WRAP_CLASS} .gg-pin-sub{font-size:11px;color:#6b7280;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .${WRAP_CLASS} input[type=file]{display:none}
+            #art_v2_image_grid.gg-has-swap{position:relative}
+            #art_v2_image_grid .gg-pin-swap{position:absolute;z-index:5;transform:translate(-50%,-50%)}
+            .gg-pin-swap{flex:0 0 auto;align-self:center;width:34px;height:34px;border-radius:50%;
+                border:1px solid #d1d5db;background:#fff;color:#374151;cursor:pointer;display:flex;align-items:center;
+                justify-content:center;padding:0;box-shadow:0 1px 4px rgba(0,0,0,.18)}
+            .gg-pin-swap:hover{background:#f3f4f6;border-color:#9ca3af}
+            .gg-pin-swap .material-icons{font-size:20px}
+            .gg-pin-swap.gg-hidden{display:none}
+            .gg-pin-swap.gg-spin .material-icons{animation:gg-spin 1s linear infinite}
+            @keyframes gg-spin{to{transform:rotate(360deg)}}
+        `;
+        document.head.appendChild(s);
+    }
+
+    function makeSwapButton(extraClass) {
+        const swap = document.createElement('button');
+        swap.type = 'button';
+        swap.className = 'gg-pin-swap ' + extraClass;
+        swap.title = 'Swap Zoomed and Placement';
+        swap.innerHTML = '<span class="material-icons">swap_horiz</span>';
+        swap.draggable = false;
+        ['mousedown', 'dragstart'].forEach(ev => swap.addEventListener(ev, e => e.stopPropagation()));
+        swap.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); requestSwap(); });
+        return swap;
+    }
+
+    // Sit the swap button in the gap between the Zoomed and Placement cards.
+    // Returns false if they aren't side by side on the same row.
+    function placeGridSwap(show) {
+        const grid = document.getElementById('art_v2_image_grid');
+        if (!grid) return false;
+        let btn = grid.querySelector('.gg-pin-swap-grid');
+        const z = pinnedId('image1'), p = pinnedId('image2');
+        const zc = z && grid.querySelector(CARD_SEL + '[data-file-id="' + CSS.escape(z) + '"]');
+        const pc = p && grid.querySelector(CARD_SEL + '[data-file-id="' + CSS.escape(p) + '"]');
+        if (!show || !zc || !pc || zc === pc) { if (btn) btn.classList.add('gg-hidden'); return false; }
+        const zr = zc.getBoundingClientRect(), pr = pc.getBoundingClientRect();
+        if (Math.abs(zr.top - pr.top) > 5) { if (btn) btn.classList.add('gg-hidden'); return false; }
+        const left = zr.left < pr.left ? zr : pr, right = zr.left < pr.left ? pr : zr;
+        if (right.left - left.right > 60) { if (btn) btn.classList.add('gg-hidden'); return false; }   // not neighbors
+        if (!btn) {
+            btn = makeSwapButton('gg-pin-swap-grid');
+            grid.classList.add('gg-has-swap');
+            grid.appendChild(btn);
+        }
+        const g = grid.getBoundingClientRect();
+        const thumb = zc.querySelector('.thumb');
+        const tr = thumb ? thumb.getBoundingClientRect() : zr;
+        const x = Math.round((left.right + right.left) / 2 - g.left + grid.scrollLeft);
+        const y = Math.round(tr.top + tr.height / 2 - g.top + grid.scrollTop);
+        if (btn.style.left !== x + 'px') btn.style.left = x + 'px';
+        if (btn.style.top !== y + 'px') btn.style.top = y + 'px';
+        btn.classList.remove('gg-hidden');
+        return true;
+    }
+
+    function makeBox(slot) {
+        const cfg = SLOTS[slot];
+        const box = document.createElement('div');
+        box.className = 'gg-pin-box';
+        box.setAttribute('data-slot', slot);
+        box.style.setProperty('--gg-c', cfg.color);
+        box.style.setProperty('--gg-bg', cfg.bg);
+        box.style.setProperty('--gg-bg2', cfg.bg.replace('0.06', '0.16'));
+        box.innerHTML =
+            '<span class="material-icons">' + cfg.icon + '</span>' +
+            '<div class="gg-pin-txt"><span class="gg-pin-title"></span><span class="gg-pin-sub"></span></div>' +
+            '<input type="file" accept="image/*">';
+
+        const input = box.querySelector('input');
+        box.addEventListener('click', e => {
+            if (e.target === input || busy[slot]) return;
+            input.value = '';
+            input.click();
+        });
+        input.addEventListener('change', () => {
+            const f = input.files && input.files[0];
+            if (input.files.length > 1) toast('One image per box - only "' + f.name + '" was used.', true);
+            enqueue(slot, f);
+        });
+
+        // Drops on a box are ours - don't let Teesom's big drop zone grab them too.
+        ['dragenter', 'dragover'].forEach(ev => box.addEventListener(ev, e => {
+            if (!e.dataTransfer || Array.from(e.dataTransfer.types || []).indexOf('Files') === -1) return;
+            e.preventDefault(); e.stopPropagation();
+            e.dataTransfer.dropEffect = 'copy';
+            box.classList.add('gg-over');
+        }));
+        box.addEventListener('dragleave', e => {
+            if (!box.contains(e.relatedTarget)) box.classList.remove('gg-over');
+        });
+        box.addEventListener('drop', e => {
+            if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+            e.preventDefault(); e.stopPropagation();
+            box.classList.remove('gg-over');
+            const card = box.closest('.art-v2-img-dropzone');
+            if (card) card.classList.remove('art-v2-img-dropzone--drag-over');
+            const files = Array.from(e.dataTransfer.files).filter(f => /^image\//.test(f.type));
+            if (files.length > 1) toast('One image per box - only "' + files[0].name + '" was used.', true);
+            enqueue(slot, files[0] || e.dataTransfer.files[0]);
+        });
+        return box;
+    }
+
+    function updateBox(box) {
+        const slot = box.getAttribute('data-slot');
+        const cfg = SLOTS[slot];
+        const current = pinnedName(slot);
+        const title = busy[slot] ? busy[slot] : (current ? 'Replace ' : 'Upload ') + cfg.label;
+        const sub = busy[slot] ? '' : (current ? 'Now: ' + current : 'Click or drop an image - pinned automatically');
+        box.classList.toggle('gg-busy', !!busy[slot]);
+        const t = box.querySelector('.gg-pin-title'), s = box.querySelector('.gg-pin-sub');
+        if (t.textContent !== title) t.textContent = title;
+        if (s.textContent !== sub) { s.textContent = sub; s.title = sub; }
+    }
+
+    function render() {
+        const card = document.querySelector(DROPZONE_CARD);
+        if (!card) return;
+        const content = card.querySelector('.jcw-slideout-card-content');
+        if (!content) return;
+        let wrap = content.querySelector('.' + WRAP_CLASS);
+        if (!wrap) {
+            injectStyles();
+            wrap = document.createElement('div');
+            wrap.className = WRAP_CLASS;
+            wrap.appendChild(makeBox('image1'));
+            wrap.appendChild(makeSwapButton('gg-pin-swap-boxes'));   // fallback spot
+            wrap.appendChild(makeBox('image2'));
+            content.insertBefore(wrap, content.firstChild);
+        }
+        wrap.querySelectorAll('.gg-pin-box').forEach(updateBox);
+        const z = pinnedId('image1'), p = pinnedId('image2');
+        const canSwap = !!(swapping || (z && p && z !== p && !busy.image1 && !busy.image2));
+        const inGrid = placeGridSwap(canSwap);
+        const fallback = wrap.querySelector('.gg-pin-swap-boxes');
+        fallback.classList.toggle('gg-hidden', !canSwap || inGrid);
+        document.querySelectorAll('.gg-pin-swap').forEach(b => {
+            b.classList.toggle('gg-spin', swapping);
+            b.disabled = swapping;
+        });
+    }
+
+    // Teesom re-draws the Images tab often - put the boxes back whenever they go missing.
+    let queued = false;
+    new MutationObserver(function () {
+        if (queued) return;
+        queued = true;
+        setTimeout(function () { queued = false; render(); watchForUploads(); }, 60);
+    }).observe(document.body, { childList: true, subtree: true });
+
+    window.addEventListener('resize', () => render());
+    render();
 })();

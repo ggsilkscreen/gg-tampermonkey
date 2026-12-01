@@ -11,7 +11,7 @@ Teesom CRM add-ons for GG Silkscreen. Every script updates itself from this repo
 | Header buttons (Shop Manual, Complete & Print, Send Jobs, Import Chipply) | [Install](https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-header-buttons.user.js) |
 | Job Board quick comments + "?" question emails | [Install](https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-job-board-comments.user.js) |
 | Calendar - show job description | [Install](https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-calendar-description.user.js) |
-| Copy buttons + catch-all (design number / email copy, order page helpers, traveler Ordered checkmarks, box label) | [Install](https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-copy-buttons.user.js) |
+| Copy buttons + catch-all (design number / email copy, order page helpers, traveler Ordered checkmarks, box label, art Zoomed/Placement upload boxes + swap) | [Install](https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-copy-buttons.user.js) |
 | Art window - paste image to upload | [Install](https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-paste-image.user.js) |
 | Create PO tools (invoice filter, SanMar / S&S buttons) | [Install](https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-po-tools.user.js) |
 | Ink color dropdown | [Install](https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-ink-colors.user.js) |
