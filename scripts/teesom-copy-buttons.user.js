@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Teesom Copy Buttons (Design Number + Email) V9.23
 // @namespace    https://app.teesom.com/
-// @version      1.6
-// @description  Copy icons for design numbers and emails, plus order-page helpers: customer balance next to the customer name, $0 garment cost alert, due date check before Convert to Invoice, Duplicate switches the new order to your name, traveler Ordered checkmarks + catalog tags + vendor/Vendor Ref line, the G&G box label that prints turned on 4x6, automatic stock check on quotes (green check / red X by each quantity), drag-to-reorder lines with a 6-dot handle that saves instantly, and art window Upload Zoomed / Upload Placement boxes (first two uploads auto-pinned Zoomed then Placement, one-click swap button).
+// @version      1.7
+// @description  Copy icons for design numbers and emails, plus order-page helpers: customer balance next to the customer name, $0 garment cost alert, due date check before Convert to Invoice, Duplicate switches the new order to your name, traveler Ordered checkmarks + catalog tags + vendor/Vendor Ref line, the G&G box label that prints turned on 4x6, automatic stock check on quotes (green check / red X by each quantity), drag-to-reorder lines with a 6-dot handle that saves instantly, and art window Upload Zoomed / Upload Placement boxes (first two uploads auto-pinned Zoomed then Placement, one-click swap button), and a quick-delete ✕ left of each line item's checkbox.
 // @author       Ross
 // @match        https://app.teesom.com/*
 // @match        https://v.teesom.com/PrintSimpleBoxLabel/*
@@ -1470,4 +1470,93 @@
 
     window.addEventListener('resize', () => render());
     render();
+})();
+
+// =====================================================================
+// QUICK DELETE ✕ - a light-gray ✕ to the left of each line item's checkbox
+// on quotes/orders (turns red on hover). One click runs that row's own
+// ⋮ > Delete, so Teesom does the delete the way it normally does.
+// =====================================================================
+(function () {
+    'use strict';
+    if (!/\/saiw\/orderentry\.asp/i.test(location.pathname)) return;
+
+    // Set to true if you want a "Delete this item?" confirm before it runs.
+    // (Teesom may still show its own confirm after this - that's left alone.)
+    const ASK_FIRST = false;
+
+    const css = document.createElement('style');
+    css.textContent = `
+        .gg-del-x {
+            display:inline-flex; align-items:center; justify-content:center;
+            width:16px; height:20px; margin-right:4px; padding:0;
+            border:none; background:none; outline:none; box-shadow:none;
+            color:#bbb; font:14px/1 Arial,sans-serif; cursor:pointer;
+            vertical-align:middle; transition:color .15s;
+        }
+        .gg-del-x:hover { color:#d9534f; }
+        .gg-del-x.gg-busy { opacity:.4; pointer-events:none; }
+    `;
+    document.head.appendChild(css);
+
+    function addButtons() {
+        document.querySelectorAll('.order-detail-row').forEach(row => {
+            const chk = row.querySelector('.btnoelinechkbox');
+            if (!chk || row.querySelector('.gg-del-x')) return;
+            // Only rows that actually have a ⋮ menu (i.e. can be deleted)
+            if (!row.querySelector('.dropdown-toggle')) return;
+
+            const x = document.createElement('button');
+            x.type = 'button';
+            x.className = 'gg-del-x';
+            x.title = 'Delete this line item';
+            x.textContent = '✕';
+            x.addEventListener('click', e => {
+                e.preventDefault();
+                e.stopPropagation();
+                deleteRow(row, x);
+            });
+            // Teesom (and the drag-rows code) read the row's FIRST child for its id - never take that spot.
+            if (chk.parentNode === row && row.firstElementChild === chk) chk.after(x);
+            else chk.parentNode.insertBefore(x, chk);
+        });
+    }
+
+    function findDeleteItem(row) {
+        return [...row.querySelectorAll('.dropdown-menu li.bsdropdownli')]
+            .find(li => li.textContent.trim().toLowerCase() === 'delete');
+    }
+
+    function deleteRow(row, x) {
+        if (ASK_FIRST && !confirm('Delete this line item?')) return;
+
+        const toggle = row.querySelector('.dropdown-toggle');
+        if (!toggle) return alert('Could not find the ⋮ menu for this row.');
+
+        x.classList.add('gg-busy');
+        toggle.click(); // open Teesom's row menu (it builds the items on open)
+
+        let tries = 0;
+        const t = setInterval(() => {
+            const del = findDeleteItem(row);
+            if (del) {
+                clearInterval(t);
+                (del.querySelector('a') || del).click();
+                setTimeout(() => x.classList.remove('gg-busy'), 1500);
+            } else if (++tries > 30) { // ~3 seconds
+                clearInterval(t);
+                x.classList.remove('gg-busy');
+                alert('Delete option not found in the row menu.');
+            }
+        }, 100);
+    }
+
+    addButtons();
+    // Teesom redraws rows after edits/adds, so keep watching
+    let pending = false;
+    new MutationObserver(() => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => { pending = false; addButtons(); });
+    }).observe(document.body, { childList: true, subtree: true });
 })();
