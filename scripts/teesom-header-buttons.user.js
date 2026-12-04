@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Teesom Buttons v9.23
 // @namespace    http://tampermonkey.net/
-// @version      4.8.1
-// @description  Adds SHOP MANUAL, TEESOM MANUAL, TRANSFERS (shows DTF LOGIN when signed out of the transfers site), (on an open order) COMPLETE & PRINT, (on the Job Board) SEND JOBS and PRINT DUE SOON, (on the Order List) IMPORT CHIPPLY, and (on the Calendar) TIDY CALENDAR buttons to the top center of specific app.teesom.com pages, hides them from printed output if they ever appear anywhere else, and hides them while a popup/modal is genuinely visible so they don't render on top of it.
+// @version      4.9
+// @description  Adds SHOP MANUAL, TEESOM MANUAL, TRANSFERS (shows DTF LOGIN when signed out of the transfers site), (on an open order) COMPLETE & PRINT, (on the Job Board) SEND JOBS and PRINT DUE SOON, (on the Order List) IMPORT CHIPPLY, and (on the Calendar) TIDY CALENDAR buttons plus the GG calendar layout (Mon-Fri only, every job shown, readable day headers) to the top center of specific app.teesom.com pages, hides them from printed output if they ever appear anywhere else, and hides them while a popup/modal is genuinely visible so they don't render on top of it.
 // @author       You
 // @match        https://app.teesom.com/saiw/orderlist.asp*
 // @match        https://app.teesom.com/saiw/jobboard.asp*
@@ -679,9 +679,14 @@
             const out = [];
             const d = new Date();
             out.push({ key: dueFmt(d), date: new Date(d) });
-            while (out.length < DUE_BIZ_DAYS) {
+            let biz = 1;
+            while (biz < DUE_BIZ_DAYS) {
                 d.setDate(d.getDate() + 1);
-                if (d.getDay() % 6) out.push({ key: dueFmt(d), date: new Date(d) });
+                // Weekend days inside the window are included too (shown only if a job is due on them),
+                // so a job due on a Saturday/Sunday can't fall through the cracks.
+                const weekend = !(d.getDay() % 6);
+                if (!weekend) biz++;
+                out.push({ key: dueFmt(d), date: new Date(d), weekend });
             }
             return out;
         }
@@ -756,7 +761,9 @@
             const late = jobs.filter(j => j.overdue).sort((a, b) => a.dueTime - b.dueTime); // oldest first
             const soon = jobs.filter(j => !j.overdue);
             const checks = soon.filter(j => j.check);
-            const title = 'GG Silkscreen: Jobs Due ' + dayLabel(want[0], 1) + ' - ' + dayLabel(want[want.length - 1], 1);
+            const title = 'GG Silkscreen: Jobs Due ' + dayLabel(want[0], 1) + ' - ' + dayLabel(want[want.length - 1], 1) +
+                (document.getElementById('inp_jb_salesrep') && !/^All/i.test(dueClean(document.getElementById('inp_jb_salesrep').selectedOptions[0]?.text)) ?
+                    ' (' + dueClean(document.getElementById('inp_jb_salesrep').selectedOptions[0].text) + ' only)' : '');
             const sub = 'By actual due date - Teesom Job Board, ' + now.toLocaleDateString() + ' ' +
                 now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + ' - ' +
                 (late.length ? late.length + ' overdue, ' : '') + soon.length + ' due soon, ' + checks.length + ' need attention';
@@ -780,6 +787,7 @@
             const ringCell = v => '<td class="c' + (v !== '100' ? ' low' : '') + '">' + dueEsc(v) + '</td>';
             const days = want.map((w, i) => {
                 const rows = soon.filter(j => j.due === w.key).sort((a, b) => b.check - a.check);
+                if (w.weekend && !rows.length) return '';
                 const body = rows.length ? rows.map(j =>
                     '<tr><td class="box"></td><td>' + dueEsc(j.num) + '</td><td>' + dueEsc(j.cust + ' - ' + j.desc) + '</td><td>' + dueEsc(j.rep) +
                     '</td><td>' + dueEsc(dueShortStage(j.stage)) + '</td>' + ringCell(j.art) + ringCell(j.ord) + ringCell(j.gin) +
@@ -1307,6 +1315,59 @@
     // ================================================================
     if (/\/saiw\/calendar\.asp/i.test(location.pathname)) {
     (function () {
+
+        // ---------- GG CALENDAR LAYOUT (v4.9) ----------
+        // Teesom's Dec 2026 calendar redesign clashed with our look. This replaces the old
+        // Stylebot calendar rules: Mon-Fri only (Sat/Sun fully removed), every day grows to
+        // show ALL its jobs (no "+16 more"), and readable day headers (day name + number in white).
+        // Selectors start with #calendarbody so they beat both Teesom's CSS and old Stylebot rules.
+        (function ggCalendarLayout() {
+            const st = document.createElement('style');
+            st.id = 'gg-calendar-layout';
+            st.textContent = [
+                '#calendarweekdays.calendar-weekdays, #calendarbody.calendarbody.grid-7-1fr { grid-template-columns: repeat(5, minmax(0, 1fr)) !important; gap: 5px !important; }',
+                '#calendarweekdays.calendar-weekdays { margin-top: 10px !important; }',
+                '#calendarweekdays > span { padding: 0 6px !important; color: #073763 !important; font-size: 13px !important; }',
+                '#calendarweekdays > span:nth-child(n+6) { display: none !important; }',
+                // Teesom always draws Mon..Sun rows, so the 6th and 7th cell of every row are Sat/Sun
+                '#calendarbody > .calendarday:nth-child(7n+6), #calendarbody > .calendarday:nth-child(7n) { display: none !important; }',
+                '#calendarbody.grid-7-1fr > .calendarday { height: auto !important; max-height: none !important; max-width: none !important; min-width: 0 !important; overflow: hidden !important; }',
+                '#calendarbody.grid-7-1fr > .calendarday::before { content: none !important; display: none !important; }',
+                '#calendarbody .calendardayheader .calendar_shrtd { display: inline !important; padding: 0 !important; color: #9fc5e8 !important; font-size: 14px !important; font-weight: 700 !important; }',
+                '#calendarbody .calendardayheader .calendar-daynum { color: #ffffff !important; font-size: 16px !important; font-weight: 700 !important; }',
+                '#calendarbody .calendardayheader .calendar-day-stats { color: #cfe2f3 !important; margin-left: auto !important; font-size: 12px !important; }',
+                '.gg-wknd-warn { background: #c80000; color: #fff; font-weight: 700; font-size: 12px; padding: 3px 6px; border-radius: 3px; margin: 2px 0; }'
+            ].join('\n');
+            document.head.appendChild(st);
+
+            // Safety net: a job dropped on a Sat/Sun would be hidden, so flag it in red on that Friday.
+            function flagWeekendJobs() {
+                const body = document.getElementById('calendarbody');
+                if (!body) return;
+                const cells = Array.from(body.children).filter(c => c.classList.contains('calendarday'));
+                cells.forEach((cell, i) => {
+                    if (i % 7 !== 4) return; // Fridays
+                    const nums = [cells[i + 1], cells[i + 2]].filter(Boolean)
+                        .flatMap(c => Array.from(c.querySelectorAll(':scope > .calendardayitem')))
+                        .map(el => ((el.querySelector('.td-detail') || {}).textContent || '').trim() || '?');
+                    const text = nums.length ? '⚠ ' + nums.length + (nums.length === 1 ? ' job' : ' jobs') + ' on the weekend: ' + nums.join(', ') : '';
+                    let warn = cell.querySelector(':scope > .gg-wknd-warn');
+                    if (!text) { if (warn) warn.remove(); return; }
+                    if (!warn) {
+                        warn = document.createElement('div');
+                        warn.className = 'gg-wknd-warn';
+                        warn.title = 'Sat/Sun are hidden - open the job and move its date to a weekday';
+                        const hdr = cell.querySelector(':scope > .calendardayheader');
+                        if (hdr) hdr.after(warn); else cell.prepend(warn);
+                    }
+                    if (warn.textContent !== text) warn.textContent = text;
+                });
+            }
+            let t = null;
+            new MutationObserver(() => { clearTimeout(t); t = setTimeout(flagWeekendJobs, 300); })
+                .observe(document.body, { childList: true, subtree: true });
+            flagWeekendJobs();
+        })();
         // ---------- SETTINGS ----------
         // Color rank: lower = further left. Colors not listed keep their order, at the end.
         const CAL_RANK = {
@@ -1336,7 +1397,10 @@
             const st = document.createElement('style');
             st.id = '__ross_calendar_expand';
             st.textContent = '.calendarday.dragcontainer { height:auto !important; max-height:none !important; ' +
-                'overflow-x:hidden !important; overflow-y:visible !important; min-width:0 !important; }';
+                'overflow-x:hidden !important; overflow-y:visible !important; min-width:0 !important; }' +
+                // the GG layout hides Sat/Sun - put them back while tidying so every job can be reached
+                '#calendarbody.calendarbody.grid-7-1fr, #calendarweekdays.calendar-weekdays { grid-template-columns:repeat(7,minmax(0,1fr)) !important; }' +
+                '#calendarbody > .calendarday.dragcontainer { display:flex !important; } #calendarweekdays > span { display:block !important; }';
             document.head.appendChild(st);
         }
         function removeExpandCss() {
