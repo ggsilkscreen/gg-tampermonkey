@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Teesom Buttons v9.23
 // @namespace    http://tampermonkey.net/
-// @version      4.9
-// @description  Adds SHOP MANUAL, TEESOM MANUAL, TRANSFERS (shows DTF LOGIN when signed out of the transfers site), (on an open order) COMPLETE & PRINT, (on the Job Board) SEND JOBS and PRINT DUE SOON, (on the Order List) IMPORT CHIPPLY, and (on the Calendar) TIDY CALENDAR buttons plus the GG calendar layout (Mon-Fri only, every job shown, readable day headers) to the top center of specific app.teesom.com pages, hides them from printed output if they ever appear anywhere else, and hides them while a popup/modal is genuinely visible so they don't render on top of it.
+// @version      4.10
+// @description  Adds SHOP MANUAL, TEESOM MANUAL, TRANSFERS (shows DTF LOGIN when signed out of the transfers site), (on an open order) COMPLETE & PRINT, (on the Job Board) SEND JOBS and PRINT DUE SOON, (on the Order List) IMPORT CHIPPLY, and (on the Calendar) TIDY CALENDAR buttons plus the GG calendar layout (Mon-Fri only, every job shown, readable day headers, steady drag-and-drop that lands where you drop it) to the top center of specific app.teesom.com pages, hides them from printed output if they ever appear anywhere else, and hides them while a popup/modal is genuinely visible so they don't render on top of it.
 // @author       You
 // @match        https://app.teesom.com/saiw/orderlist.asp*
 // @match        https://app.teesom.com/saiw/jobboard.asp*
@@ -20,6 +20,7 @@
 // @connect      manage.chipply.com
 // @run-at       document-end
 // @grant        GM_registerMenuCommand
+// @grant        GM_addElement
 // @updateURL    https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-header-buttons.user.js
 // @downloadURL  https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/teesom-header-buttons.user.js
 // ==/UserScript==
@@ -1336,7 +1337,8 @@
                 '#calendarbody .calendardayheader .calendar_shrtd { display: inline !important; padding: 0 !important; color: #9fc5e8 !important; font-size: 14px !important; font-weight: 700 !important; }',
                 '#calendarbody .calendardayheader .calendar-daynum { color: #ffffff !important; font-size: 16px !important; font-weight: 700 !important; }',
                 '#calendarbody .calendardayheader .calendar-day-stats { color: #cfe2f3 !important; margin-left: auto !important; font-size: 12px !important; }',
-                '.gg-wknd-warn { background: #c80000; color: #fff; font-weight: 700; font-size: 12px; padding: 3px 6px; border-radius: 3px; margin: 2px 0; }'
+                '#calendarbody .calendardayheader { flex-wrap: wrap !important; }',
+                '.gg-wknd-warn { flex-basis: 100%; background: #c80000; color: #fff; font-weight: 700; font-size: 12px; padding: 3px 6px; border-radius: 3px; margin: 2px 0 0; }'
             ].join('\n');
             document.head.appendChild(st);
 
@@ -1351,14 +1353,15 @@
                         .flatMap(c => Array.from(c.querySelectorAll(':scope > .calendardayitem')))
                         .map(el => ((el.querySelector('.td-detail') || {}).textContent || '').trim() || '?');
                     const text = nums.length ? '⚠ ' + nums.length + (nums.length === 1 ? ' job' : ' jobs') + ' on the weekend: ' + nums.join(', ') : '';
-                    let warn = cell.querySelector(':scope > .gg-wknd-warn');
+                    let warn = cell.querySelector('.gg-wknd-warn');
                     if (!text) { if (warn) warn.remove(); return; }
                     if (!warn) {
                         warn = document.createElement('div');
                         warn.className = 'gg-wknd-warn';
                         warn.title = 'Sat/Sun are hidden - open the job and move its date to a weekday';
+                        // Inside the header (not between jobs) so it never throws off Teesom's drop positions
                         const hdr = cell.querySelector(':scope > .calendardayheader');
-                        if (hdr) hdr.after(warn); else cell.prepend(warn);
+                        (hdr || cell).appendChild(warn);
                     }
                     if (warn.textContent !== text) warn.textContent = text;
                 });
@@ -1368,6 +1371,68 @@
                 .observe(document.body, { childList: true, subtree: true });
             flagWeekendJobs();
         })();
+
+        // ---------- STEADY DRAG & DROP (v4.10) ----------
+        // Teesom's calendar decides "drop above / below" with 20-30px dead zones on 23px rows,
+        // so the drop gap freezes, then jumps, and the job often lands one slot off. Teesom saves
+        // exactly where the gap is, so we only replace how the gap is placed: it goes above or
+        // below whichever job the cursor is over, by that job's midpoint. The save itself is still
+        // Teesom's own. This has to run in the page itself (TSDRAGHELPER isn't visible to
+        // Tampermonkey), so it's added with GM_addElement.
+        function ggSteadyDrag() {
+            if (typeof TSDRAGHELPER === 'undefined') { setTimeout(ggSteadyDrag, 500); return; }
+            if (window.__ggSteadyDrag) return;
+            window.__ggSteadyDrag = true;
+            const H = TSDRAGHELPER;
+            const st = document.createElement('style');
+            st.textContent = '#calendarbody .gg-drag-src{opacity:.35 !important}' +
+                '#calendarbody.grid-7-1fr #dragto{min-height:21px !important;margin:1px 0 !important}';
+            document.head.appendChild(st);
+            const clearSrc = () => document.querySelectorAll('.gg-drag-src').forEach(x => x.classList.remove('gg-drag-src'));
+            document.addEventListener('dragstart', e => {
+                const it = e.target.closest && e.target.closest('#calendarbody .dragable');
+                if (it) setTimeout(() => it.classList.add('gg-drag-src'), 0); // fade the job you're moving
+            }, true);
+            document.addEventListener('dragend', clearSrc, true);
+            document.addEventListener('drop', () => setTimeout(clearSrc, 0), true);
+            document.addEventListener('dragover', e => {
+                const src = H._CurrentItemBeingDragged;
+                if (!src) return;
+                const day = e.target.closest && e.target.closest('#calendarbody .dragcontainer');
+                if (!day) return;
+                if (H._PreventDrop || day.classList.contains('PreventDrop')) return; // full day: Teesom shows its warning
+                e.preventDefault();
+                e.stopPropagation(); // skip Teesom's jumpy placement
+                const others = Array.from(day.querySelectorAll(':scope > .calendardayitem')).filter(x => x !== src);
+                let ph = document.getElementById('dragto');
+                if (!others.length) { // empty day
+                    if (!ph || ph.parentNode !== day) { if (ph) ph.remove(); day.insertAdjacentHTML('beforeend', "<div id='dragto'></div>"); }
+                    H._DragEnteredItem.PositionAdjustment = 0;
+                    return;
+                }
+                let ref = null;
+                for (const it of others) {
+                    const r = it.getBoundingClientRect();
+                    if (e.clientY < r.top + r.height / 2) { ref = it; break; }
+                }
+                const anchor = ref || others[others.length - 1];
+                const before = !!ref;
+                if (ph && ph.parentNode === day) {
+                    let n = before ? ph.nextElementSibling : ph.previousElementSibling;
+                    if (n === src) n = before ? n.nextElementSibling : n.previousElementSibling;
+                    if (n === anchor) return; // already in the right spot - don't touch it (no flicker)
+                }
+                if (ph) ph.remove();
+                anchor.insertAdjacentHTML(before ? 'beforebegin' : 'afterend',
+                    "<div id='dragto' class='pr " + (before ? 'dobefore' : 'doafter') + "'></div>");
+                H._DragEnteredItem.PositionAdjustment = -0.1; // same value Teesom uses for a between-jobs drop
+            }, true);
+        }
+        try {
+            GM_addElement('script', { textContent: '(' + ggSteadyDrag.toString() + ')();' });
+        } catch (e) {
+            console.warn('[GG calendar] steady drag not loaded (Teesom drag still works normally)', e);
+        }
         // ---------- SETTINGS ----------
         // Color rank: lower = further left. Colors not listed keep their order, at the end.
         const CAL_RANK = {
