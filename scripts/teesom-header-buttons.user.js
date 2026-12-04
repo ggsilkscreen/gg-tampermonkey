@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teesom Buttons v9.23
 // @namespace    http://tampermonkey.net/
-// @version      4.10
+// @version      4.11
 // @description  Adds SHOP MANUAL, TEESOM MANUAL, TRANSFERS (shows DTF LOGIN when signed out of the transfers site), (on an open order) COMPLETE & PRINT, (on the Job Board) SEND JOBS and PRINT DUE SOON, (on the Order List) IMPORT CHIPPLY, and (on the Calendar) TIDY CALENDAR buttons plus the GG calendar layout (Mon-Fri only, every job shown, readable day headers, steady drag-and-drop that lands where you drop it) to the top center of specific app.teesom.com pages, hides them from printed output if they ever appear anywhere else, and hides them while a popup/modal is genuinely visible so they don't render on top of it.
 // @author       You
 // @match        https://app.teesom.com/saiw/orderlist.asp*
@@ -1338,6 +1338,9 @@
                 '#calendarbody .calendardayheader .calendar-daynum { color: #ffffff !important; font-size: 16px !important; font-weight: 700 !important; }',
                 '#calendarbody .calendardayheader .calendar-day-stats { color: #cfe2f3 !important; margin-left: auto !important; font-size: 12px !important; }',
                 '#calendarbody .calendardayheader { flex-wrap: wrap !important; }',
+                // Teesom tints jobs with only 20% of the stage color, so the three pinks look the same - use 35%, text a bit bolder
+                '#calendarbody .calendardayitem { background-color: color-mix(in srgb, var(--stage, #c8c8c8) 35%, #fff) !important; border-left-width: 5px !important; font-weight: 600 !important; color: #111 !important; }',
+                '#calendarbody .calendardayitem .td-detail { font-weight: 700 !important; }',
                 '.gg-wknd-warn { flex-basis: 100%; background: #c80000; color: #fff; font-weight: 700; font-size: 12px; padding: 3px 6px; border-radius: 3px; margin: 2px 0 0; }'
             ].join('\n');
             document.head.appendChild(st);
@@ -1480,7 +1483,8 @@
         const itemsOf = (day) => Array.from(day.querySelectorAll(':scope > .calendardayitem'));
         const numOf = (el) => ((el.querySelector('.td-detail') || {}).textContent || el.id).trim();
         function rankOf(el) {
-            const m = (el.getAttribute('style') || '').match(/background-color:\s*(#[0-9a-fA-F]{6})/);
+            // Teesom's Dec 2026 calendar stores the stage color as --stage; older pages used background-color
+            const m = (el.getAttribute('style') || '').match(/(?:--stage|background-color):\s*(#[0-9a-fA-F]{6})/);
             return (m && CAL_RANK[m[1].toLowerCase()]) || 999;
         }
 
