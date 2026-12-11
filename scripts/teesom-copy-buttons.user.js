@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teesom Copy Buttons (Design Number + Email) V9.23
 // @namespace    https://app.teesom.com/
-// @version      1.7
+// @version      1.7.1
 // @description  Copy icons for design numbers and emails, plus order-page helpers: customer balance next to the customer name, $0 garment cost alert, due date check before Convert to Invoice, Duplicate switches the new order to your name, traveler Ordered checkmarks + catalog tags + vendor/Vendor Ref line, the G&G box label that prints turned on 4x6, automatic stock check on quotes (green check / red X by each quantity), drag-to-reorder lines with a 6-dot handle that saves instantly, and art window Upload Zoomed / Upload Placement boxes (first two uploads auto-pinned Zoomed then Placement, one-click swap button), and a quick-delete ✕ left of each line item's checkbox.
 // @author       Ross
 // @match        https://app.teesom.com/*
@@ -487,7 +487,7 @@
     // ---- Settings ----------------------------------------------------------
     const INK = '#c62828';          // "marker" color for the handwriting (red). Dark blue was '#1a3fa8'
     const PO_PAGE = 'first';        // which page gets the PO line: 'first', 'last' or 'all'
-    const PO_BOTTOM_IN = 0.7;       // inches up from the bottom edge of the page
+    const PO_BOTTOM_IN = 0.3;       // inches up from the bottom edge of the page
     // -----------------------------------------------------------------------
 
     const LOG = (...a) => console.log('[Traveler Ordered]', ...a);
@@ -501,10 +501,10 @@
     const css = document.createElement('style');
     css.textContent = `
       .gg-hand{font-family:'Bebas Neue','Arial Narrow',Impact,sans-serif;color:${INK};font-weight:400;letter-spacing:0.5px;line-height:1}
-      .gg-check{font-size:20px;display:flex;align-items:center;justify-content:center;height:100%}
-      .gg-part{font-size:16px}
+      .gg-check{font-size:20px;display:flex;align-items:center;justify-content:center;height:100%;overflow:hidden;white-space:nowrap}
+      .gg-part{font-size:11px;letter-spacing:0}
       .gg-cat{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:3px;background:#163C5C;color:#fff;font:bold 10px Arial,sans-serif;vertical-align:middle;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-      .gg-po-line{position:absolute;left:0.5in;right:0.5in;bottom:${PO_BOTTOM_IN}in;font-size:24px;z-index:40}
+      .gg-po-line{position:absolute;left:0.5in;right:1.6in;bottom:${PO_BOTTOM_IN}in;font-size:16px;z-index:40;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#fff;padding:0 4px}
       @media print{.gg-hand{color:${INK} !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}}`;
     document.head.appendChild(css);
 
@@ -626,7 +626,8 @@
             const q = qty[k];
             const box = row.querySelectorAll('.page-row-option')[col];
             if (!box || !q || q.purchased <= 0 || box.querySelector('.gg-hand')) return;
-            const need = q.needed || rowQty;
+            // Use the traveler's own quantity; Teesom's transaction list can repeat a line and double "needed"
+            const need = rowQty || q.needed;
             const full = q.purchased >= need;
             const m = document.createElement('span');
             m.className = 'gg-hand ' + (full ? 'gg-check' : 'gg-check gg-part');
@@ -638,7 +639,8 @@
 
         // One line in the blank space at the bottom of the page: "Ordered: SanMar #14541  ·  S&S Activewear #14651"
         if (allPOs.size) {
-            const text = Array.from(allPOs.values()).map((p) => (p.vendor ? p.vendor + ' ' : '') + (p.ref ? '#' + p.ref : 'PO #' + p.po)).join('   ·   ');   // Vendor Ref, or PO # if a PO has none
+            const parts = Array.from(allPOs.values()).map((p) => (p.vendor ? p.vendor + ' ' : '') + (p.ref ? '#' + p.ref : 'PO #' + p.po));
+            const text = Array.from(new Set(parts)).join('   ·   ');   // Vendor Ref (or PO #), each shown once
             const pages = Array.from(document.querySelectorAll('.page'));
             const targets = PO_PAGE === 'all' ? pages : PO_PAGE === 'last' ? pages.slice(-1) : pages.slice(0, 1);
             targets.forEach((page) => {
