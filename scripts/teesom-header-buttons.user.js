@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teesom Buttons v9.23
 // @namespace    http://tampermonkey.net/
-// @version      4.11
+// @version      4.12
 // @description  Adds SHOP MANUAL, TEESOM MANUAL, TRANSFERS (shows DTF LOGIN when signed out of the transfers site), (on an open order) COMPLETE & PRINT, (on the Job Board) SEND JOBS and PRINT DUE SOON, (on the Order List) IMPORT CHIPPLY, and (on the Calendar) TIDY CALENDAR buttons plus the GG calendar layout (Mon-Fri only, every job shown, readable day headers, steady drag-and-drop that lands where you drop it) to the top center of specific app.teesom.com pages, hides them from printed output if they ever appear anywhere else, and hides them while a popup/modal is genuinely visible so they don't render on top of it.
 // @author       You
 // @match        https://app.teesom.com/saiw/orderlist.asp*
@@ -710,6 +710,13 @@
             return m ? new Date(+m[3], +m[1] - 1, +m[2]) : null;
         }
 
+        // The row's own "Open Order" link (full address, so it works from the print tab); '' if there isn't one
+        function dueOrderUrl(row) {
+            const links = [...row.querySelectorAll('a[href*="orderentry.asp?oid="]')];
+            const a = links.find(x => /open order/i.test([x.title, x.getAttribute('aria-label'), x.textContent].join(' '))) || links[0];
+            return a && a.href.startsWith('https://app.teesom.com/') ? a.href : '';
+        }
+
         function dueCollect(want) {
             const keys = want.map(w => w.key);
             const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -728,6 +735,7 @@
                 const rep = dueClean(r.querySelector('[title="Sales Rep"]')?.textContent); // NOT .row-j-contact
                 const job = {
                     num: dueClean(r.querySelector('.row-j-num')?.textContent),
+                    url: dueOrderUrl(r),
                     due,
                     cust: dueClean(r.querySelector('.row-j-company:not(.row-j-contact)')?.textContent),
                     desc: dueClean(r.querySelector('.row-j-desc')?.textContent),
@@ -737,20 +745,12 @@
                     ord: dueRing(r, 'cprog-go'),
                     gin: dueRing(r, 'cprog-gi'),
                 };
-                const low = [['Art', job.art], ['Goods Ordered', job.ord], ['Goods In', job.gin]].filter(([, v]) => v !== '100');
+                const low = [job.art, job.ord, job.gin].filter(v => v !== '100');
                 const n = dueStageNum(stage);
-                const reasons = [];
-                if (n && n < 4) reasons.push('Still at ' + dueShortStage(stage));
-                if (low.length) {
-                    const lowTxt = low.map(([k, v]) => k + ' ' + v + '%').join(', ');
-                    reasons.push(n >= 4 ? dueShortStage(stage).replace(/^\(\d+\w?\)\s*/, '') + ' but ' + lowTxt : lowTxt);
-                }
                 job.overdue = overdue;
                 job.daysLate = daysLate;
                 job.dueTime = dueDate ? dueDate.getTime() : 0;
-                if (overdue) reasons.unshift(daysLate + (daysLate === 1 ? ' day' : ' days') + ' overdue');
-                job.check = reasons.length > 0;
-                job.reason = reasons.join('; ');
+                job.check = overdue || (n > 0 && n < 4) || low.length > 0;
                 jobs.push(job);
             });
             return jobs;
@@ -768,29 +768,23 @@
             const sub = 'By actual due date - Teesom Job Board, ' + now.toLocaleDateString() + ' ' +
                 now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + ' - ' +
                 (late.length ? late.length + ' overdue, ' : '') + soon.length + ' due soon, ' + checks.length + ' need attention';
+            // Job number, clickable to open the order in a new tab
+            const numCell = j => '<td>' + (j.url ? '<a href="' + dueEsc(j.url) + '" target="_blank" rel="noopener">' + dueEsc(j.num) + '</a>' : dueEsc(j.num)) + '</td>';
             // OVERDUE - its own section at the very top
             let overdueHtml = '';
             if (late.length) {
                 const ringCellO = v => '<td class="c' + (v !== '100' ? ' low' : '') + '">' + dueEsc(v) + '</td>';
                 overdueHtml = '<h3 class="od">OVERDUE (' + late.length + ')</h3><table class="od"><thead><tr><th>[ ]</th><th>Job</th><th>Due</th><th>Late</th><th>Customer / Description</th><th>Rep</th><th>Stage</th><th>Art</th><th>Ord</th><th>In</th></tr></thead><tbody>' +
-                    late.map(j => '<tr><td class="box"></td><td>' + dueEsc(j.num) + '</td><td>' + dueEsc(j.due.slice(0, 5)) + '</td><td class="chk">' + j.daysLate + 'd</td><td>' +
+                    late.map(j => '<tr><td class="box"></td>' + numCell(j) + '<td>' + dueEsc(j.due.slice(0, 5)) + '</td><td class="chk">' + j.daysLate + 'd</td><td>' +
                         dueEsc(j.cust + ' - ' + j.desc) + '</td><td>' + dueEsc(j.rep) + '</td><td>' + dueEsc(dueShortStage(j.stage)) + '</td>' +
                         ringCellO(j.art) + ringCellO(j.ord) + ringCellO(j.gin) + '</tr>').join('') + '</tbody></table>';
-            }
-            let flags = '';
-            if (checks.length) {
-                flags = '<div class="flags"><b>NEEDS LOOKING INTO</b><ul>' + checks.map(j => {
-                    const w = want.find(x => x.key === j.due);
-                    const when = j.due === want[0].key ? 'TODAY' : dayLabel(w, 1);
-                    return '<li>' + dueEsc(j.num + ' ' + j.cust + ' (' + j.rep + ') - due ' + when + '. ' + j.reason + '.') + '</li>';
-                }).join('') + '</ul></div>';
             }
             const ringCell = v => '<td class="c' + (v !== '100' ? ' low' : '') + '">' + dueEsc(v) + '</td>';
             const days = want.map((w, i) => {
                 const rows = soon.filter(j => j.due === w.key).sort((a, b) => b.check - a.check);
                 if (w.weekend && !rows.length) return '';
                 const body = rows.length ? rows.map(j =>
-                    '<tr><td class="box"></td><td>' + dueEsc(j.num) + '</td><td>' + dueEsc(j.cust + ' - ' + j.desc) + '</td><td>' + dueEsc(j.rep) +
+                    '<tr><td class="box"></td>' + numCell(j) + '<td>' + dueEsc(j.cust + ' - ' + j.desc) + '</td><td>' + dueEsc(j.rep) +
                     '</td><td>' + dueEsc(dueShortStage(j.stage)) + '</td>' + ringCell(j.art) + ringCell(j.ord) + ringCell(j.gin) +
                     '<td class="' + (j.check ? 'chk' : 'rdy') + '">' + (j.check ? 'CHECK' : 'READY') + '</td></tr>').join('')
                     : '<tr><td colspan="9" class="none">No jobs due</td></tr>';
@@ -799,14 +793,14 @@
             return '<!doctype html><html><head><meta charset="utf-8"><title>' + dueEsc(title) + '</title><style>' +
                 '@page{size:letter;margin:0.45in}body{font-family:Helvetica,Arial,sans-serif;font-size:10px;color:#111;margin:0}' +
                 'h1{font-size:16px;margin:0 0 2px}.sub{font-size:10px;color:#444;margin-bottom:8px}' +
-                '.flags{border:2px solid #c80000;padding:5px 8px;margin-bottom:6px;font-size:10px}.flags ul{margin:3px 0 0;padding-left:16px}.flags li{margin:1px 0}' +
+                'a{color:#0b57d0;font-weight:bold}@media print{a{color:#111;text-decoration:none}}' +
                 'h3{font-size:12px;margin:10px 0 3px}table{width:100%;border-collapse:collapse;font-size:9.5px}' +
                 'th,td{border:1px solid #999;padding:2px 4px;text-align:left;vertical-align:middle}th{background:#e6e6e6}' +
                 'td.c{text-align:center;width:28px}td.low{background:#ffd9d9;font-weight:bold}td.box{width:14px}' +
                 'td.chk{color:#c80000;font-weight:bold}td.rdy{color:#008000;font-weight:bold}td.none{color:#777;font-style:italic}' +
                 'h3.od{color:#c80000;margin-top:8px}table.od{border:2px solid #c80000;margin-bottom:4px}table.od th{background:#ffd9d9}' +
                 '*{-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
-                '</style></head><body><h1>' + dueEsc(title) + '</h1><div class="sub">' + dueEsc(sub) + '</div>' + flags + overdueHtml + days +
+                '</style></head><body><h1>' + dueEsc(title) + '</h1><div class="sub">' + dueEsc(sub) + '</div>' + overdueHtml + days +
                 '</body></html>';
         }
 
