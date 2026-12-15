@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Teesom Buttons v9.23
 // @namespace    http://tampermonkey.net/
-// @version      4.12
+// @version      4.13
 // @description  Adds SHOP MANUAL, TEESOM MANUAL, TRANSFERS (shows DTF LOGIN when signed out of the transfers site), (on an open order) COMPLETE & PRINT, (on the Job Board) SEND JOBS and PRINT DUE SOON, (on the Order List) IMPORT CHIPPLY, and (on the Calendar) TIDY CALENDAR buttons plus the GG calendar layout (Mon-Fri only, every job shown, readable day headers, steady drag-and-drop that lands where you drop it) to the top center of specific app.teesom.com pages, hides them from printed output if they ever appear anywhere else, and hides them while a popup/modal is genuinely visible so they don't render on top of it.
 // @author       You
 // @match        https://app.teesom.com/saiw/orderlist.asp*
@@ -768,8 +768,8 @@
             const sub = 'By actual due date - Teesom Job Board, ' + now.toLocaleDateString() + ' ' +
                 now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + ' - ' +
                 (late.length ? late.length + ' overdue, ' : '') + soon.length + ' due soon, ' + checks.length + ' need attention';
-            // Job number, clickable to open the order in a new tab
-            const numCell = j => '<td>' + (j.url ? '<a href="' + dueEsc(j.url) + '" target="_blank" rel="noopener">' + dueEsc(j.num) + '</a>' : dueEsc(j.num)) + '</td>';
+            // Edit pencil (opens the order in a new tab) to the left of a plain job number; the pencil doesn't print
+            const numCell = j => '<td class="num">' + (j.url ? '<a class="pen" href="' + dueEsc(j.url) + '" target="_blank" rel="noopener" title="Open order ' + dueEsc(j.num) + '" aria-label="Open order ' + dueEsc(j.num) + '"><svg viewBox="0 0 24 24" width="13" height="13"><path fill="currentColor" d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></a>' : '') + dueEsc(j.num) + '</td>';
             // OVERDUE - its own section at the very top
             let overdueHtml = '';
             if (late.length) {
@@ -793,7 +793,7 @@
             return '<!doctype html><html><head><meta charset="utf-8"><title>' + dueEsc(title) + '</title><style>' +
                 '@page{size:letter;margin:0.45in}body{font-family:Helvetica,Arial,sans-serif;font-size:10px;color:#111;margin:0}' +
                 'h1{font-size:16px;margin:0 0 2px}.sub{font-size:10px;color:#444;margin-bottom:8px}' +
-                'a{color:#0b57d0;font-weight:bold}@media print{a{color:#111;text-decoration:none}}' +
+                'td.num{white-space:nowrap}a.pen{color:#555;text-decoration:none;display:inline-block;vertical-align:middle;padding:1px 5px 1px 0}a.pen:hover{color:#c80000}a.pen svg{display:block}@media print{a.pen{display:none}}' +
                 'h3{font-size:12px;margin:10px 0 3px}table{width:100%;border-collapse:collapse;font-size:9.5px}' +
                 'th,td{border:1px solid #999;padding:2px 4px;text-align:left;vertical-align:middle}th{background:#e6e6e6}' +
                 'td.c{text-align:center;width:28px}td.low{background:#ffd9d9;font-weight:bold}td.box{width:14px}' +
