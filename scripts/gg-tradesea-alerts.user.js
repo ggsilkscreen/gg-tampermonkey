@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GG TradeSea Alerts (Keltner + LRC)
 // @namespace    ggsilkscreen
-// @version      1.0.1
-// @description  Pushover alert when an MGC candle closes outside the Keltner or crosses the LRC on 30m / 1hr / 2hr. Reads candles only. Never places, changes or cancels orders.
+// @version      1.0.2
+// @description  Pushover alert when an MGC or MES candle closes outside the Keltner or crosses the LRC on 30m / 1hr / 2hr. Reads candles only. Never places, changes or cancels orders.
 // @match        https://app.tradesea.ai/*
 // @noframes
 // @run-at       document-idle
@@ -20,7 +20,11 @@
   'use strict';
 
   // ===== SETTINGS (match the TradeSea chart) =====
-  const SYMBOLS = [{ name: 'MGC', exchange: 'COMEX' }]; // add { name: 'MNQ', exchange: 'CME' } to watch Nasdaq too
+  const SYMBOLS = [
+    { name: 'MGC', exchange: 'COMEX' },
+    { name: 'MES', exchange: 'CME' },
+    // { name: 'MNQ', exchange: 'CME' },
+  ];
   const KELTNER_LENGTH = 20;
   const KELTNER_MULT = 1;
   const LRC_LENGTHS = [40, 1000];
@@ -133,7 +137,16 @@
     const full = sym.exchange + (usingDelayedFeed() ? '-Delayed:' : ':') + sym.name;
     return withTimeout(new Promise((ok, no) => feed.resolveSymbol(full, ok, (e) => no(new Error(String(e))), {})), 15000, 'symbol');
   }
-  function getBars(info, min, days, count) {
+  // TradeSea sometimes answers the first request for a symbol with nothing, then works, so ask again.
+  async function getBars(info, min, days, count) {
+    for (let n = 0; n < 2; n++) {
+      const b = await requestBars(info, min, days, count);
+      if (b.length) return b;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    throw new Error('no candles came back');
+  }
+  function requestBars(info, min, days, count) {
     const to = Math.floor(Date.now() / 1000) + 60;
     return withTimeout(new Promise((ok, no) => page.__hybridDatafeed.getBars(info, String(min),
       { from: to - days * 86400, to, countBack: count, firstDataRequest: false },
@@ -144,12 +157,13 @@
     const info = await resolve(sym);
     const m30 = await getBars(info, 30, 80, 2200);
     const h1 = await getBars(info, 60, 200, 2600);
-    if (!m30.length || !h1.length) throw new Error('no candles came back');
     return { delay: (info.delay || 0) * 1000, sets: { 30: m30, 60: h1, 120: toTwoHour(h1) } };
   }
 
   // ---------- settings and Pushover ----------
-  const phoneOn = (tf) => GM_getValue('phone_' + tf.min, tf.phone);
+  const phoneKey = (sym, tf) => 'phone_' + sym.name + '_' + tf.min;
+  // MGC falls back to the switch saved by 1.0.1
+  const phoneOn = (sym, tf) => GM_getValue(phoneKey(sym, tf), sym.name === 'MGC' ? GM_getValue('phone_' + tf.min, tf.phone) : tf.phone);
   const haveKeys = () => !!(GM_getValue('po_user', '') && GM_getValue('po_token', ''));
   function push(title, message, tries = 3) {
     if (!haveKeys()) { setStatus('Needs Pushover keys', 'warn'); return; }
@@ -180,31 +194,36 @@
   let delay = 10 * MIN, lastSlot = 0, misses = 0, warned = false, busy = false;
   const recent = [];
 
-  async function check(slot) {
-    for (const sym of SYMBOLS) {
-      const data = await loadAll(sym);
-      delay = data.delay;
-      for (const tf of TIMEFRAMES) {
-        const bars = data.sets[tf.min];
-        let i = bars.length - 1;
-        while (i > 0 && barEnd(bars[i], tf.min) > slot) i--;
-        const end = barEnd(bars[i], tf.min);
-        if (tf.min === 30 && marketOpen(slot - MIN) && end < slot) throw new Error('newest candle not in yet');
-        const key = 'last_' + sym.name + '_' + tf.min;
-        const seen = GM_getValue(key, 0);
-        if (bars[i].time <= seen) continue;
-        GM_setValue(key, bars[i].time);
-        if (!seen) continue; // first run: start from the next candle
-        const s = signalAt(prepare(bars.slice(0, i + 1)), i);
-        if (!s.hits.length) continue;
-        const title = `${sym.name} ${tf.label} closed ${s.hits.join(' + ')}`;
-        const lines = [`Close ${px(bars[i].close)}`, `Keltner ${px(s.lower)} to ${px(s.upper)}`, ...LRC_LENGTHS.map((n) => `LRC ${n}: ${px(s.lrc[n])}`), `Candle closed ${etTime(end)}`];
-        if (delay) lines.push(`Delayed feed: price is ${Math.round(delay / MIN)} min old`);
-        recent.unshift(`${etTime(end)}  ${title}`);
-        recent.length = Math.min(recent.length, 8);
-        if (phoneOn(tf)) push(title, lines.join('\n'));
-      }
+  async function checkSymbol(sym, slot) {
+    const data = await loadAll(sym);
+    delay = data.delay;
+    for (const tf of TIMEFRAMES) {
+      const bars = data.sets[tf.min];
+      let i = bars.length - 1;
+      while (i > 0 && barEnd(bars[i], tf.min) > slot) i--;
+      const end = barEnd(bars[i], tf.min);
+      if (tf.min === 30 && marketOpen(slot - MIN) && end < slot) throw new Error('newest candle not in yet');
+      const key = 'last_' + sym.name + '_' + tf.min;
+      const seen = GM_getValue(key, 0);
+      if (bars[i].time <= seen) continue;
+      GM_setValue(key, bars[i].time);
+      if (!seen) continue; // first run: start from the next candle
+      const s = signalAt(prepare(bars.slice(0, i + 1)), i);
+      if (!s.hits.length) continue;
+      const title = `${sym.name} ${tf.label} closed ${s.hits.join(' + ')}`;
+      const lines = [`Close ${px(bars[i].close)}`, `Keltner ${px(s.lower)} to ${px(s.upper)}`, ...LRC_LENGTHS.map((n) => `LRC ${n}: ${px(s.lrc[n])}`), `Candle closed ${etTime(end)}`];
+      if (delay) lines.push(`Delayed feed: price is ${Math.round(delay / MIN)} min old`);
+      recent.unshift(`${etTime(end)}  ${title}`);
+      recent.length = Math.min(recent.length, 8);
+      if (phoneOn(sym, tf)) push(title, lines.join('\n'));
     }
+  }
+  async function check(slot) {
+    const problems = [];
+    for (const sym of SYMBOLS) {
+      try { await checkSymbol(sym, slot); } catch (e) { problems.push(sym.name + ': ' + e.message); } // one failing must not block the other
+    }
+    if (problems.length) throw new Error(problems.join(', '));
   }
   async function tick() {
     if (busy) return;
@@ -282,12 +301,17 @@
   }
   function render() {
     panel.replaceChildren(el('div', 'font-weight:600;margin-bottom:4px', 'Send to my phone'));
-    for (const tf of TIMEFRAMES) {
-      const row = el('label', 'display:block;cursor:pointer'), cb = el('input', 'margin-right:8px');
-      cb.type = 'checkbox';
-      cb.checked = phoneOn(tf);
-      cb.onchange = () => { GM_setValue('phone_' + tf.min, cb.checked); cb.blur(); };
-      row.append(cb, document.createTextNode(tf.label));
+    for (const sym of SYMBOLS) {
+      const row = el('div', 'display:flex;gap:14px;align-items:center');
+      row.append(el('span', 'width:36px', sym.name));
+      for (const tf of TIMEFRAMES) {
+        const lab = el('label', 'cursor:pointer'), cb = el('input', 'margin-right:5px;vertical-align:middle');
+        cb.type = 'checkbox';
+        cb.checked = phoneOn(sym, tf);
+        cb.onchange = () => { GM_setValue(phoneKey(sym, tf), cb.checked); cb.blur(); };
+        lab.append(cb, document.createTextNode(tf.label));
+        row.append(lab);
+      }
       panel.append(row);
     }
     panel.append(button('Pushover keys', askKeys), button('Send test', () => push('TradeSea Alerts', 'Test alert.')), button('Download CSV', downloadCsv));
