@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GG TradeSea Alerts (Keltner + LRC)
 // @namespace    ggsilkscreen
-// @version      1.0.2
+// @version      1.0.3
 // @description  Pushover alert when an MGC or MES candle closes outside the Keltner or crosses the LRC on 30m / 1hr / 2hr. Reads candles only. Never places, changes or cancels orders.
 // @match        https://app.tradesea.ai/*
 // @noframes
@@ -165,31 +165,20 @@
   // MGC falls back to the switch saved by 1.0.1
   const phoneOn = (sym, tf) => GM_getValue(phoneKey(sym, tf), sym.name === 'MGC' ? GM_getValue('phone_' + tf.min, tf.phone) : tf.phone);
   const haveKeys = () => !!(GM_getValue('po_user', '') && GM_getValue('po_token', ''));
-  function push(title, message, tries = 3) {
+  function push(title, message, tries = 3, okText = '') {
     if (!haveKeys()) { setStatus('Needs Pushover keys', 'warn'); return; }
-    const retry = () => (tries > 1 ? setTimeout(() => push(title, message, tries - 1), 20000) : setStatus('Pushover failed', 'warn'));
+    const retry = () => (tries > 1 ? setTimeout(() => push(title, message, tries - 1, okText), 20000) : setStatus('Pushover failed', 'warn'));
     GM_xmlhttpRequest({
       method: 'POST',
       url: 'https://api.pushover.net/1/messages.json',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       data: new URLSearchParams({ token: GM_getValue('po_token', ''), user: GM_getValue('po_user', ''), title, message }).toString(),
-      onload: (r) => { if (r.status >= 500) retry(); else if (r.status !== 200) setStatus('Pushover rejected the keys', 'warn'); },
+      onload: (r) => { if (r.status >= 500) retry(); else if (r.status !== 200) setStatus('Pushover rejected the keys', 'warn'); else if (okText) setStatus(okText, 'ok'); },
       onerror: retry,
       ontimeout: retry,
       timeout: 15000,
     });
   }
-  // Typed into a browser popup on purpose, so keystrokes can't set off TradeSea trading hotkeys.
-  function askKeys() {
-    const u = prompt('Pushover USER key (top right of your Pushover page):', '');
-    if (u === null) return;
-    const t = prompt('Pushover APP token (API Token/Key of your application):', '');
-    if (t === null) return;
-    GM_setValue('po_user', u.trim());
-    GM_setValue('po_token', t.trim());
-    push('TradeSea Alerts', 'Test: your phone is hooked up.');
-  }
-
   // ---------- the check ----------
   let delay = 10 * MIN, lastSlot = 0, misses = 0, warned = false, busy = false;
   const recent = [];
@@ -286,8 +275,12 @@
   const el = (tag, css, text) => { const n = document.createElement(tag); n.style.cssText = css; if (text) n.textContent = text; return n; };
   const box = el('div', 'position:fixed;top:10px;left:61%;z-index:99999;font:12px/1.5 system-ui,sans-serif;color:#e6e6e6');
   const pill = el('button', 'background:#16181b;border:1px solid #444;border-radius:14px;padding:4px 12px;color:inherit;font:inherit;cursor:pointer', 'Alerts starting...');
-  const panel = el('div', 'display:none;margin-top:6px;width:300px;background:#16181b;border:1px solid #444;border-radius:8px;padding:12px');
-  box.append(pill, panel);
+  const wrap = el('div', 'display:none;margin-top:6px;width:300px;background:#16181b;border:1px solid #444;border-radius:8px;padding:12px');
+  const panel = el('div', '');
+  // The key boxes live in their own frame so typing or pasting can't reach TradeSea's trading hotkeys.
+  const keyFrame = el('iframe', 'display:none;width:100%;height:150px;border:0;margin-top:10px;color-scheme:dark');
+  wrap.append(panel, keyFrame);
+  box.append(pill, wrap);
   let status = ['Alerts starting...', 'ok'];
   function setStatus(text, kind) {
     status = [text, kind];
@@ -298,6 +291,39 @@
     const b = el('button', 'margin:8px 6px 0 0;background:#25282d;border:1px solid #555;border-radius:6px;padding:4px 10px;color:inherit;font:inherit;cursor:pointer', text);
     b.onclick = fn;
     return b;
+  }
+  const sendTest = () => push('TradeSea Alerts', 'Test: your phone is hooked up.', 3, 'Test sent, check your phone');
+  function buildKeyBoxes() {
+    const d = keyFrame.contentDocument;
+    if (!d || !d.body || d.body.childNodes.length) return;
+    const mk = (tag, css, text) => { const n = d.createElement(tag); n.style.cssText = css; if (text) n.textContent = text; return n; };
+    d.body.style.cssText = 'margin:0;background:#16181b;color:#e6e6e6;font:12px/1.5 system-ui,sans-serif';
+    const field = (label, store, wrongStart, wrongText) => {
+      const input = mk('input', 'box-sizing:border-box;width:100%;background:#25282d;border:1px solid #555;border-radius:6px;padding:5px 8px;color:inherit;font:inherit');
+      const note = mk('div', 'margin-bottom:6px;color:#aaa', GM_getValue(store, '') ? 'Saved. Paste a new one to change it.' : 'Not set yet');
+      input.type = 'password';
+      input.autocomplete = 'off';
+      input.placeholder = 'Paste here, saves by itself';
+      input.setAttribute('aria-label', label);
+      input.oninput = () => {
+        const v = input.value.trim();
+        const say = (t, c) => { note.textContent = t; note.style.color = c; };
+        if (!v) return;
+        if (!/^[A-Za-z0-9]{30}$/.test(v)) return say('Not saved: keys are 30 letters and numbers, this is ' + v.length, '#e0a030');
+        if (v[0].toLowerCase() === wrongStart) return say(wrongText, '#e0a030');
+        GM_setValue(store, v);
+        input.value = '';
+        say('Saved', '#3ccf9f');
+        if (haveKeys()) sendTest(); else setStatus('One key saved, one to go', 'warn');
+      };
+      d.body.append(mk('div', 'font-weight:600', label), input, note);
+    };
+    field('User key (starts with u)', 'po_user', 'a', 'Not saved: that looks like the app token');
+    field('App token (starts with a)', 'po_token', 'u', 'Not saved: that looks like the user key');
+  }
+  function toggleKeys(show) {
+    keyFrame.style.display = show ? 'block' : 'none';
+    if (show) buildKeyBoxes();
   }
   function render() {
     panel.replaceChildren(el('div', 'font-weight:600;margin-bottom:4px', 'Send to my phone'));
@@ -314,15 +340,16 @@
       }
       panel.append(row);
     }
-    panel.append(button('Pushover keys', askKeys), button('Send test', () => push('TradeSea Alerts', 'Test alert.')), button('Download CSV', downloadCsv));
+    panel.append(button('Pushover keys', () => toggleKeys(keyFrame.style.display === 'none')), button('Send test', sendTest), button('Download CSV', downloadCsv));
     panel.append(el('div', 'font-weight:600;margin:10px 0 2px', 'Latest signals'));
     for (const r of recent.length ? recent : ['None yet since this page was opened']) panel.append(el('div', 'color:#aaa', r));
   }
-  pill.onclick = () => { panel.style.display = panel.style.display === 'none' ? 'block' : 'none'; pill.blur(); };
+  const openPanel = (open) => { wrap.style.display = open ? 'block' : 'none'; if (open && !haveKeys()) toggleKeys(true); };
+  pill.onclick = () => { openPanel(wrap.style.display === 'none'); pill.blur(); };
 
   document.body.append(box);
   render();
-  GM_registerMenuCommand('Set Pushover keys', askKeys);
+  GM_registerMenuCommand('Set Pushover keys', () => { openPanel(true); toggleKeys(true); });
   GM_registerMenuCommand('Download signals CSV', downloadCsv);
   setTimeout(tick, 15000 + Math.random() * 5000);
   setInterval(tick, MIN);
