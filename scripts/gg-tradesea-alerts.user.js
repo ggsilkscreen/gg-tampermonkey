@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         GG TradeSea Alerts (Keltner + LRC)
 // @namespace    ggsilkscreen
-// @version      1.0.3
-// @description  Pushover alert when an MGC or MES candle closes outside the Keltner or crosses the LRC on 30m / 1hr / 2hr. Reads candles only. Never places, changes or cancels orders.
+// @version      1.1.0
+// @description  Pushover alert when an MGC or MES candle closes outside the Keltner or crosses the LRC on 30m / 1hr / 2hr, or when TradeSea disconnects. Reads candles only. Never places, changes or cancels orders.
 // @match        https://app.tradesea.ai/*
 // @noframes
 // @run-at       document-idle
@@ -12,6 +12,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
 // @connect      api.pushover.net
+// @connect      hc-ping.com
 // @updateURL    https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/gg-tradesea-alerts.user.js
 // @downloadURL  https://raw.githubusercontent.com/ggsilkscreen/gg-tampermonkey/main/scripts/gg-tradesea-alerts.user.js
 // ==/UserScript==
@@ -179,6 +180,83 @@
       timeout: 15000,
     });
   }
+  // ---------- connection watch (every minute while futures are open) ----------
+  const BAD_MINUTES = 3;       // failed reads in a row before the phone gets told
+  const QUIET_MINUTES = 15;    // connected, but no new candle on any symbol for this long
+  const watch = { bad: 0, firstBad: 0, busy: false };
+  const isDown = () => GM_getValue('down_since', 0) > 0;
+  // One waiting notice, retried every minute until Pushover takes it. A newer one replaces it.
+  function notify(title, message) {
+    GM_setValue('notice', { id: Date.now() + Math.random(), title, message });
+    sendNotice();
+  }
+  function sendNotice() {
+    const n = GM_getValue('notice', null);
+    if (!n || !haveKeys()) return;
+    GM_xmlhttpRequest({
+      method: 'POST',
+      url: 'https://api.pushover.net/1/messages.json',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      data: new URLSearchParams({ token: GM_getValue('po_token', ''), user: GM_getValue('po_user', ''), title: n.title, message: n.message }).toString(),
+      onload: (r) => {
+        if (r.status >= 500) return; // try again next minute
+        if (r.status !== 200) setStatus('Pushover rejected the keys', 'warn');
+        const now = GM_getValue('notice', null);
+        if (now && now.id === n.id) GM_setValue('notice', null);
+      },
+      timeout: 15000,
+    });
+  }
+  // Tells Healthchecks.io this tab is alive. If these stop, Healthchecks sends its own Pushover.
+  function checkIn(onOk) {
+    const url = GM_getValue('hc_url', '');
+    if (!url) return;
+    GM_xmlhttpRequest({ method: 'GET', url, timeout: 15000, onload: (r) => { if (onOk) onOk(r.status === 200 && !/not found/i.test(r.responseText || '')); }, onerror: () => onOk && onOk(false), ontimeout: () => onOk && onOk(false) });
+  }
+  // Start time of the newest candle, from a small request.
+  async function newestCandle(sym) {
+    const info = await resolve(sym);
+    let b = await requestBars(info, 1, 2 / 24, 5);
+    if (!b.length) b = await requestBars(info, 30, 4, 5);
+    if (!b.length) throw new Error('no candles came back');
+    return { time: b[b.length - 1].time, delay: (info.delay || 0) * 1000 };
+  }
+  async function watchConnection() {
+    checkIn();
+    sendNotice();
+    if (watch.busy || !marketOpen(Date.now())) return;
+    watch.busy = true;
+    try {
+      if (navigator.onLine === false) throw new Error('no internet');
+      let newest = 0, lag = 0;
+      for (const sym of SYMBOLS) {
+        const c = await newestCandle(sym);
+        newest = Math.max(newest, c.time);
+        lag = Math.max(lag, c.delay);
+      }
+      watch.bad = 0;
+      const now = Date.now(), since = GM_getValue('down_since', 0);
+      if (since) {
+        GM_setValue('down_since', 0);
+        setStatus('Alerts on', 'ok');
+        notify('TradeSea is back', `Reading candles again. It was out from ${etTime(since)} to ${etTime(now)}.`);
+      }
+      const limit = lag + QUIET_MINUTES * MIN;
+      if (now - newest <= limit) GM_setValue('quiet', false);
+      else if (marketOpen(now - limit) && !GM_getValue('quiet', false)) {
+        GM_setValue('quiet', true);
+        notify('TradeSea: no new candles', `Connected, but nothing new since ${etTime(newest)}. Normal on a holiday or early close. If not, refresh TradeSea.`);
+      }
+    } catch (e) {
+      if (!watch.bad++) watch.firstBad = Date.now();
+      if (watch.bad >= BAD_MINUTES && !isDown()) {
+        GM_setValue('down_since', watch.firstBad);
+        notify('TradeSea disconnected', `Can't read candles since ${etTime(watch.firstBad)} (${e.message}). Check that TradeSea is open, signed in and on a chart.`);
+      }
+      if (isDown()) setStatus('Disconnected: ' + e.message, 'warn');
+    } finally { watch.busy = false; }
+  }
+
   // ---------- the check ----------
   let delay = 10 * MIN, lastSlot = 0, misses = 0, warned = false, busy = false;
   const recent = [];
@@ -229,7 +307,7 @@
       misses++;
       setStatus('Retrying: ' + e.message, 'warn');
       if (misses >= 10) {
-        if (!warned && marketOpen(slot - MIN)) {
+        if (!warned && marketOpen(slot - MIN) && !isDown() && !GM_getValue('quiet', false)) { // the connection watch already covers those
           warned = true;
           push('TradeSea alerts are NOT working', `Can't read candles (${e.message}). Check that TradeSea is open and signed in.`);
         }
@@ -278,7 +356,7 @@
   const wrap = el('div', 'display:none;margin-top:6px;width:300px;background:#16181b;border:1px solid #444;border-radius:8px;padding:12px');
   const panel = el('div', '');
   // The key boxes live in their own frame so typing or pasting can't reach TradeSea's trading hotkeys.
-  const keyFrame = el('iframe', 'display:none;width:100%;height:150px;border:0;margin-top:10px;color-scheme:dark');
+  const keyFrame = el('iframe', 'display:none;width:100%;height:225px;border:0;margin-top:10px;color-scheme:dark');
   wrap.append(panel, keyFrame);
   box.append(pill, wrap);
   let status = ['Alerts starting...', 'ok'];
@@ -318,8 +396,27 @@
       };
       d.body.append(mk('div', 'font-weight:600', label), input, note);
     };
+    const hc = () => {
+      const input = mk('input', 'box-sizing:border-box;width:100%;background:#25282d;border:1px solid #555;border-radius:6px;padding:5px 8px;color:inherit;font:inherit');
+      const note = mk('div', 'color:#aaa', GM_getValue('hc_url', '') ? 'Saved. Paste a new one to change it.' : 'Optional: warns you if this computer or tab goes off');
+      input.autocomplete = 'off';
+      input.placeholder = 'https://hc-ping.com/...';
+      input.setAttribute('aria-label', 'Healthchecks link');
+      input.oninput = () => {
+        const v = input.value.trim();
+        const say = (t, c) => { note.textContent = t; note.style.color = c; };
+        if (!v) return;
+        if (!/^https:\/\/hc-ping\.com\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v)) return say('Not saved: copy the whole hc-ping.com link', '#e0a030');
+        GM_setValue('hc_url', v);
+        input.value = '';
+        say('Saved, checking...', '#3ccf9f');
+        checkIn((ok) => say(ok ? 'Saved and working' : "Saved, but Healthchecks didn't answer. Check the link.", ok ? '#3ccf9f' : '#e0a030'));
+      };
+      d.body.append(mk('div', 'font-weight:600', 'Healthchecks link'), input, note);
+    };
     field('User key (starts with u)', 'po_user', 'a', 'Not saved: that looks like the app token');
     field('App token (starts with a)', 'po_token', 'u', 'Not saved: that looks like the user key');
+    hc();
   }
   function toggleKeys(show) {
     keyFrame.style.display = show ? 'block' : 'none';
@@ -340,7 +437,7 @@
       }
       panel.append(row);
     }
-    panel.append(button('Pushover keys', () => toggleKeys(keyFrame.style.display === 'none')), button('Send test', sendTest), button('Download CSV', downloadCsv));
+    panel.append(button('Phone setup', () => toggleKeys(keyFrame.style.display === 'none')), button('Send test', sendTest), button('Download CSV', downloadCsv));
     panel.append(el('div', 'font-weight:600;margin:10px 0 2px', 'Latest signals'));
     for (const r of recent.length ? recent : ['None yet since this page was opened']) panel.append(el('div', 'color:#aaa', r));
   }
@@ -353,6 +450,8 @@
   GM_registerMenuCommand('Download signals CSV', downloadCsv);
   setTimeout(tick, 15000 + Math.random() * 5000);
   setInterval(tick, MIN);
+  setTimeout(watchConnection, 40000);
+  setInterval(watchConnection, MIN);
 
-  if (page.__GG_ALERTS_TEST) page.__GG_ALERTS_TEST({ check, downloadCsv, signalAt, prepare, toTwoHour, loadAll, marketOpen, barEnd });
+  if (page.__GG_ALERTS_TEST) page.__GG_ALERTS_TEST({ check, downloadCsv, signalAt, prepare, toTwoHour, loadAll, marketOpen, barEnd, watchConnection, checkIn });
 })();
